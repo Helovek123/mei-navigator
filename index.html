@@ -579,7 +579,7 @@ function render(){
     <div>${addressRow('phone',tel(c.phone))}${addressRow('mail',mail(c.email))}${addressRow('clock',esc(c.hours))}</div>
     <div class="actions">${link(c.route,'Построить маршрут','button light','way')}${link(c.website,'Сайт института','button ghost','link')}</div>
    </div>
-   <div class="foot">${brand()}<span>Студенческий справочник по материалам буклета МЭИ</span>${mode==='read'?'':'<button id="edit" type="button">'+ic('edit')+'Редактировать сайт</button>'}</div>
+   <div class="foot">${brand()}<span>Справочник могут менять все посетители. Проверяйте контакты и ссылки.</span>${mode==='read'?'':'<button id="edit" type="button">'+ic('edit')+'Редактировать сайт</button>'}</div>
   </div>
  </footer>`;
  renderFloor();renderNearby();setupSearch();setNav();
@@ -696,6 +696,10 @@ document.addEventListener('click',e=>{
 });
 $('#details').addEventListener('close',()=>{if(lastFocus?.closest('#results'))$('#query').focus({preventScroll:true})});
 document.addEventListener('keydown',e=>{if(e.key==='Escape'&&$('#nav').classList.contains('open')){menu(false);$('.menu').focus()}});
+document.addEventListener('click',e=>{
+ const a=e.target.closest('a[target="_blank"]');
+ if(a&&!['https://dist.noumei.ru','https://noumei.ru','https://yandex.ru','https://ya.cc','https://present-new-parsnip.tilda.ws'].includes(a.origin)&&!confirm('Ссылка добавлена посетителем. Перейти на '+a.origin+'?'))e.preventDefault();
+},true);
 window.addEventListener('scroll',setNav,{passive:true});
 window.addEventListener('resize',setNav);
 render();
@@ -746,7 +750,21 @@ const panel=document.createElement('dialog');
 panel.id='editor';panel.setAttribute('aria-labelledby','editor-heading');document.body.append(panel);
 const back=document.createElement('button');
 back.id='return-editor';back.type='button';back.innerHTML=ic('edit')+'Вернуться к правкам';back.hidden=true;document.body.append(back);
-const cloud=mode==='cloud';
+const cloud=location.origin==='https://helovek123.github.io'&&location.pathname.startsWith('/mei-navigator/');
+const api='https://mei-navigator-data.mystic-park-9376.chatgpt.site/guide';
+let revision=null,loading=cloud;
+async function sync(){
+ try{
+ const res=await fetch(api,{cache:'no-store',signal:AbortSignal.timeout(10000)});
+ if(!res.ok)throw Error();
+ const state=await res.json();
+ if(typeof state.revision!=='string')throw Error();
+ if(state.data){data=initial=state.data;cat=0;render()}
+ revision=state.revision;
+ }catch{toast('Не удалось загрузить правки. Показана резервная копия.')}
+ finally{loading=false}
+}
+if(cloud)sync();
 let initial=data, draft=null, group='home', saving=false, dirty=false, readingImage=false;
 const copyData=value=>JSON.parse(JSON.stringify(value));
 const tabs={home:'Главная',offices:'Службы',inside:'В институте',nearby:'Рядом с МЭИ',contact:'Контакты'};
@@ -786,7 +804,7 @@ function sections(k){
 }
 function openPanel(){
  panel.innerHTML=`<div class="ed-head"><div><h2 id="editor-heading">Редактирование сайта</h2>
- <p>${cloud?'Сохраните изменения на сайте или скачайте автономную копию со встроенным редактором.':'Нажмите «Сохранить index.html». Браузер скачает сайт со всеми правками и встроенным редактором. Для следующих изменений откройте скачанный файл.'}</p></div>
+ <p>${cloud?'Любой посетитель может редактировать справочник. После сохранения правки увидят все.':'Нажмите «Сохранить index.html». Браузер скачает сайт со всеми правками и встроенным редактором. Для следующих изменений откройте скачанный файл.'}</p></div>
  <button class="iconbutton" data-exit type="button" aria-label="Закрыть редактор">${ic('close')}</button></div>
  <div class="ed-tabs">${Object.entries(tabs).map(([k,t])=>`<button type="button" data-tab="${k}">${t}</button>`).join('')}</div>
  <form id="ed-form" novalidate>${Object.keys(tabs).map(k=>`<div data-section="${k}">${sections(k)}</div>`).join('')}</form>
@@ -796,12 +814,14 @@ function openPanel(){
  <button type="button" class="button" id="apply">${ic('save')}${cloud?'Сохранить на сайте':'Сохранить index.html'}</button></div></div>`;
  $('#ed-form').onsubmit=e=>e.preventDefault();
  choose(group);panel.showModal();
+ if(cloud&&revision===null){$('#apply').disabled=true;$('#editor-message').textContent='Хранилище недоступно. Обновите страницу для публикации или скачайте копию.'}
 }
 function choose(k){
  group=k;$$('#editor [data-tab]').forEach(b=>b.setAttribute('aria-pressed',b.dataset.tab===k));
  $$('[data-section]').forEach(section=>section.hidden=section.dataset.section!==k);$('#ed-form').scrollTop=0;
 }
 function start(){
+ if(loading){toast('Загружаем справочник. Попробуйте через несколько секунд.');return}
  initial=data;draft=copyData(data);dirty=false;group='home';openPanel();
 }
 function exit(){
@@ -837,11 +857,13 @@ async function apply(){
   if(cloud){
    saving=true;btn.disabled=true;$('#ed-form').inert=true;
    msg.textContent='Сохраняем изменения…';
-   const res=await fetch('/',{method:'POST',headers:{'Content-Type':'application/json','X-Guide-Edit':'1','X-Revision':document.body.dataset.revision||''},body:JSON.stringify(draft)});
+   const res=await fetch(api,{method:'POST',headers:{'Content-Type':'text/plain;charset=UTF-8'},body:JSON.stringify({revision,data:draft}),signal:AbortSignal.timeout(30000)});
    if(res.status===409)throw Error('Сайт был изменён в другой вкладке. Скачайте копию правок и обновите страницу.');
-   if(res.status===403)throw Error('Для сохранения войдите с учётной записью владельца. Правки можно скачать.');
+   if(res.status===403)throw Error('Сервис отклонил запрос. Скачайте копию правок.');
    if(!res.ok||!res.headers.get('content-type')?.includes('application/json'))throw Error('Не удалось сохранить сайт. Проверьте подключение или скачайте копию.');
-   document.body.dataset.revision=(await res.json()).revision;
+   const result=await res.json();
+   if(!result.revision)throw Error('Сохранение не подтверждено.');
+   revision=result.revision;
   }else download();
   initial=data=copyData(draft);dirty=false;render();
   panel.close();toast(cloud?'Изменения сохранены на сайте':'Скачивается index.html с правками и редактором.');
