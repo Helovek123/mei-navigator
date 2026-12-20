@@ -18,7 +18,8 @@ button{border:0;background:none;padding:0;cursor:pointer;text-align:inherit}
 button,a{touch-action:manipulation;transition:color .18s,background .18s,border-color .18s,box-shadow .18s,transform .18s}
 input,textarea{min-width:0}
 svg{display:block;width:1.35rem;height:1.35rem;flex-shrink:0}
-button:disabled{opacity:.55;cursor:wait}
+button:disabled{opacity:.55;cursor:not-allowed}
+button[aria-busy=true]{cursor:progress}
 [hidden]{display:none!important}
 :focus-visible{outline:3px solid #e39a39;outline-offset:4px}
 h1,h2,strong,.button,.brand,.cats button,.floors button,nav a,.text-link,.where,#edit{font-family:Manrope,Arial,sans-serif;font-weight:700}
@@ -750,22 +751,51 @@ const panel=document.createElement('dialog');
 panel.id='editor';panel.setAttribute('aria-labelledby','editor-heading');document.body.append(panel);
 const back=document.createElement('button');
 back.id='return-editor';back.type='button';back.innerHTML=ic('edit')+'Вернуться к правкам';back.hidden=true;document.body.append(back);
-const cloud=location.origin==='https://helovek123.github.io'&&location.pathname.startsWith('/mei-navigator/');
 const api='https://mei-navigator-data.mystic-park-9376.chatgpt.site/guide';
-let revision=null,loading=cloud;
-async function sync(){
+const direct=location.origin===new URL(api).origin;
+const cloud=direct||location.origin==='https://helovek123.github.io'&&location.pathname.startsWith('/mei-navigator/');
+let revision=direct&&document.body.dataset.revision||null,loading=null;
+function connection(){
+ const el=$('#connection');
+ if(!el)return;
+ el.hidden=revision!==null;
+ el.querySelector('span').textContent=loading?'Подключаемся…':'Открыта резервная копия. Для публикации нужно подключение.';
+ el.querySelector('button').disabled=!!loading;
+ $('#apply').disabled=saving||revision===null;
+}
+async function loadGuide(){
+ for(let attempt=0;attempt<3;attempt++){
+ const ctrl=new AbortController(),timer=setTimeout(()=>ctrl.abort(),8000);
  try{
- const res=await fetch(api,{cache:'no-store',signal:AbortSignal.timeout(10000)});
+ const res=await fetch(api+'?t='+Date.now(),{cache:'no-store',signal:ctrl.signal});
  if(!res.ok)throw Error();
  const state=await res.json();
  if(typeof state.revision!=='string')throw Error();
- if(state.data){data=initial=state.data;cat=0;render()}
- revision=state.revision;
- }catch{toast('Не удалось загрузить правки. Показана резервная копия.')}
- finally{loading=false}
+ return state;
+ }catch(e){if(attempt===2)throw e}
+ finally{clearTimeout(timer)}
+ await new Promise(resolve=>setTimeout(resolve,600*(attempt+1)));
+ }
 }
-if(cloud)sync();
+function sync(){
+ if(loading||revision!==null)return loading;
+ loading=loadGuide().then(state=>{
+ const current=state.data||initial;
+ if(dirty&&JSON.stringify(current)!==JSON.stringify(initial)){
+ $('#editor-message').textContent='На сайте уже есть другие правки. Скачайте свою копию перед обновлением страницы.';
+ return;
+ }
+ revision=state.revision;
+ if(!dirty){
+ initial=data=current;cat=0;render();
+ if(panel.open){draft=copyData(data);openPanel()}
+ }
+ }).catch(()=>toast('Нет связи с хранилищем. В редакторе можно повторить подключение.'))
+ .finally(()=>{loading=null;connection()});
+ connection();return loading;
+}
 let initial=data, draft=null, group='home', saving=false, dirty=false, readingImage=false;
+if(cloud){sync();window.addEventListener('online',sync)}
 const copyData=value=>JSON.parse(JSON.stringify(value));
 const tabs={home:'Главная',offices:'Службы',inside:'В институте',nearby:'Рядом с МЭИ',contact:'Контакты'};
 const labels={title:'Название',org:'Название института',accent:'Вторая строка заголовка',intro:'Подзаголовок',placeholder:'Подсказка в поиске',alt:'Описание иллюстрации',floorText:'Текст раздела об этажах',account:'Текст кнопки личного кабинета',summary:'Кратко для карточки',description:'Описание',person:'Контактное лицо',room:'Кабинет',floors:'Этажи через запятую',extension:'Добавочный номер',phone:'Телефон',email:'Электронная почта',hours:'Часы работы',extra:'Дополнительная информация',url:'Ссылка',label:'Текст ссылки',keywords:'Слова для поиска',address:'Адрес',metro:'Ближайшая станция',website:'Сайт института',accountLink:'Ссылка на личный кабинет',floorsLink:'Ссылка на схемы этажей',route:'Маршрут до института',note:'Примечание',name:'Название места',icon:'Значок'};
@@ -808,21 +838,23 @@ function openPanel(){
  <button class="iconbutton" data-exit type="button" aria-label="Закрыть редактор">${ic('close')}</button></div>
  <div class="ed-tabs">${Object.entries(tabs).map(([k,t])=>`<button type="button" data-tab="${k}">${t}</button>`).join('')}</div>
  <form id="ed-form" novalidate>${Object.keys(tabs).map(k=>`<div data-section="${k}">${sections(k)}</div>`).join('')}</form>
- <div class="ed-bottom"><div id="editor-message" role="alert"></div>
+ <div class="ed-bottom">
+ ${cloud?'<div id="connection" role="status" hidden><span></span> <button type="button" class="text-link" data-retry>Повторить подключение</button> '+(direct?'':'<a class="text-link" target="_blank" rel="noopener" href="'+new URL(api).origin+'/">Открыть редактор напрямую</a>')+'</div>':''}
+ <div id="editor-message" role="alert"></div>
  <div class="ed-actions"><button type="button" class="text-link" data-show>Предпросмотр</button>
  ${cloud?`<button type="button" class="button outline" data-download>${ic('download')}Скачать index.html</button>`:''}
  <button type="button" class="button" id="apply">${ic('save')}${cloud?'Сохранить на сайте':'Сохранить index.html'}</button></div></div>`;
  $('#ed-form').onsubmit=e=>e.preventDefault();
- choose(group);panel.showModal();
- if(cloud&&revision===null){$('#apply').disabled=true;$('#editor-message').textContent='Хранилище недоступно. Обновите страницу для публикации или скачайте копию.'}
+ choose(group);if(!panel.open)panel.showModal();
+ connection();
 }
 function choose(k){
  group=k;$$('#editor [data-tab]').forEach(b=>b.setAttribute('aria-pressed',b.dataset.tab===k));
  $$('[data-section]').forEach(section=>section.hidden=section.dataset.section!==k);$('#ed-form').scrollTop=0;
 }
 function start(){
- if(loading){toast('Загружаем справочник. Попробуйте через несколько секунд.');return}
  initial=data;draft=copyData(data);dirty=false;group='home';openPanel();
+ if(cloud&&revision===null)sync();
 }
 function exit(){
  if(saving)return;
@@ -855,7 +887,8 @@ async function apply(){
  const btn=$('#apply'),msg=$('#editor-message');
  try{
   if(cloud){
-   saving=true;btn.disabled=true;$('#ed-form').inert=true;
+   if(revision===null)return;
+   saving=true;btn.disabled=true;btn.setAttribute('aria-busy','true');$('#ed-form').inert=true;
    msg.textContent='Сохраняем изменения…';
    const res=await fetch(api,{method:'POST',headers:{'Content-Type':'text/plain;charset=UTF-8'},body:JSON.stringify({revision,data:draft}),signal:AbortSignal.timeout(30000)});
    if(res.status===409)throw Error('Сайт был изменён в другой вкладке. Скачайте копию правок и обновите страницу.');
@@ -868,7 +901,7 @@ async function apply(){
   initial=data=copyData(draft);dirty=false;render();
   panel.close();toast(cloud?'Изменения сохранены на сайте':'Скачивается index.html с правками и редактором.');
  }catch(error){msg.textContent=error instanceof TypeError?'Ошибка соединения. Повторите сохранение или скачайте сайт.':error.message}
- finally{saving=false;btn.disabled=false;$('#ed-form').inert=false}
+ finally{saving=false;btn.disabled=false;btn.removeAttribute('aria-busy');$('#ed-form').inert=false;connection()}
 }
 function redraw(open){
  const section=$('[data-section="'+group+'"]'),scroll=$('#ed-form').scrollTop;
@@ -899,6 +932,7 @@ panel.addEventListener('change',e=>{
 panel.addEventListener('click',e=>{
  const b=e.target.closest('button');if(!b||saving)return;
  if(b.dataset.tab)choose(b.dataset.tab);
+ if(b.hasAttribute('data-retry'))sync();
  if(b.hasAttribute('data-exit'))exit();
  if(b.hasAttribute('data-show')&&valid()){
   data=copyData(draft);panel.close();back.hidden=false;render();$('#'+anchors[Object.keys(tabs).indexOf(group)]).scrollIntoView();
